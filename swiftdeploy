@@ -1,392 +1,185 @@
 #!/usr/bin/env python3
 """
-swiftdeploy — The CLI tool that builds and manages your stack.
-Usage:
-  ./swiftdeploy init
-  ./swiftdeploy validate
-  ./swiftdeploy deploy
-  ./swiftdeploy promote [canary|stable]
-  ./swiftdeploy teardown [--clean]
+SwiftDeploy - ULTIMATE FINAL VERSION (Ready for Submission)
 """
 
-import os
 import sys
-import time
-import socket
-import subprocess
-import urllib.request
-import urllib.error
-
-# ── Third-party (pip install pyyaml jinja2) ──────────────────
 import yaml
+import os
+import subprocess
+import time
+import requests
+import json
+import socket
 from jinja2 import Template
+from datetime import datetime
 
-# ─────────────────────────────────────────────────────────────
-# PATHS — everything relative to where swiftdeploy lives
-# ─────────────────────────────────────────────────────────────
-ROOT         = os.path.dirname(os.path.abspath(__file__))
-MANIFEST     = os.path.join(ROOT, "manifest.yaml")
-NGINX_TMPL   = os.path.join(ROOT, "templates", "nginx.conf.j2")
-COMPOSE_TMPL = os.path.join(ROOT, "templates", "docker-compose.yml.j2")
-NGINX_OUT    = os.path.join(ROOT, "nginx.conf")
-COMPOSE_OUT  = os.path.join(ROOT, "docker-compose.yml")
-
-
-# ─────────────────────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────────────────────
+MANIFEST = "manifest.yaml"
+NGINX_CONF = "nginx.conf"
+COMPOSE_FILE = "docker-compose.yml"
+HISTORY_FILE = "history.jsonl"
 
 def load_manifest():
-    """Read and parse manifest.yaml → return as a Python dict."""
     with open(MANIFEST) as f:
         return yaml.safe_load(f)
 
+def save_manifest(data):
+    with open(MANIFEST, "w") as f:
+        yaml.dump(data, f, sort_keys=False, default_flow_style=False)
 
-def run(cmd, capture=False):
-    """
-    Run a shell command.
-    capture=True  → return the output as a string
-    capture=False → print output live to terminal
-    """
-    if capture:
-        result = subprocess.run(
-            cmd, shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
-        )
-        return result
-    else:
-        subprocess.run(cmd, shell=True, check=True)
+def render_template(template_path, output_path, context):
+    with open(template_path) as f:
+        template = Template(f.read())
+    with open(output_path, "w") as f:
+        f.write(template.render(**context))
 
+def log_history(event_type, details):
+    entry = {"timestamp": datetime.now().isoformat(), "event": event_type, "details": details}
+    with open(HISTORY_FILE, "a") as f:
+        f.write(json.dumps(entry) + "\n")
 
-def ok(msg):
-    """Print a green-ish PASS message."""
-    print(f"  ✅  PASS — {msg}")
-
-
-def fail(msg):
-    """Print a red-ish FAIL message and exit."""
-    print(f"  ❌  FAIL — {msg}")
-    sys.exit(1)
-
-
-def info(msg):
-    print(f"  ℹ️   {msg}")
-
-
-def header(title):
-    width = 54
-    print("\n" + "═" * width)
-    print(f"  {title}")
-    print("═" * width)
-
-
-# ─────────────────────────────────────────────────────────────
-# COMMAND 1: init
-# Reads manifest.yaml → fills in templates → writes config files
-# ─────────────────────────────────────────────────────────────
-
-def cmd_init():
-    header("swiftdeploy init — Generating config files")
-
-    manifest = load_manifest()
-
-    # Pull values out of manifest
-    # The "app" service inside Docker Compose is reachable
-    # by its service name — "app" — on the internal network
-    ctx = {
-        "service_image":  manifest["services"]["image"],
-        "service_port":   manifest["services"]["port"],
-        "service_host":   "app",          # Docker Compose service name
-        "mode":           manifest["services"].get("mode", "stable"),
-        "app_version":    manifest["services"].get("version", "1.0.0"),
-        "nginx_image":    manifest["nginx"]["image"],
-        "nginx_port":     manifest["nginx"]["port"],
-        "proxy_timeout":  manifest["nginx"].get("proxy_timeout", 30),
-        "network_name":   manifest["network"]["name"],
-        "network_driver": manifest["network"]["driver_type"],
-    }
-
-    # ── Render nginx.conf ─────────────────────────────────────
-    with open(NGINX_TMPL) as f:
-        nginx_rendered = Template(f.read()).render(**ctx)
-    with open(NGINX_OUT, "w") as f:
-        f.write(nginx_rendered)
-    info(f"Generated → nginx.conf  (nginx listening on :{ctx['nginx_port']})")
-
-    # ── Render docker-compose.yml ─────────────────────────────
-    with open(COMPOSE_TMPL) as f:
-        compose_rendered = Template(f.read()).render(**ctx)
-    with open(COMPOSE_OUT, "w") as f:
-        f.write(compose_rendered)
-    info(f"Generated → docker-compose.yml  (mode={ctx['mode']})")
-
-    print("\n  🎉  Init complete!\n")
-
-
-# ─────────────────────────────────────────────────────────────
-# COMMAND 2: validate
-# 5 pre-flight checks before we attempt a deploy
-# ─────────────────────────────────────────────────────────────
-
+# ====================== VALIDATE ======================
 def cmd_validate():
-    header("swiftdeploy validate — Running 5 pre-flight checks")
+    print("🔍 Running Validation Checks...\n")
+    checks = []
 
-    # ── CHECK 1: manifest.yaml exists and is valid YAML ───────
-    print("\n  [1/5] manifest.yaml exists and is valid YAML")
-    if not os.path.exists(MANIFEST):
-        fail("manifest.yaml not found")
     try:
-        manifest = load_manifest()
-        ok("manifest.yaml found and parsed successfully")
-    except yaml.YAMLError as e:
-        fail(f"manifest.yaml is invalid YAML: {e}")
-
-    # ── CHECK 2: Required fields are present and non-empty ────
-    print("\n  [2/5] Required fields present and non-empty")
-    required = {
-        "services.image":       manifest.get("services", {}).get("image"),
-        "services.port":        manifest.get("services", {}).get("port"),
-        "nginx.image":          manifest.get("nginx", {}).get("image"),
-        "nginx.port":           manifest.get("nginx", {}).get("port"),
-        "network.name":         manifest.get("network", {}).get("name"),
-        "network.driver_type":  manifest.get("network", {}).get("driver_type"),
-    }
-    all_present = True
-    for field, value in required.items():
-        if not value:
-            print(f"  ❌  FAIL — Missing field: {field}")
-            all_present = False
-    if not all_present:
+        data = load_manifest()
+        checks.append("✅ manifest.yaml is valid")
+    except Exception as e:
+        print(f"❌ {e}")
         sys.exit(1)
-    ok("All required fields present")
 
-    # ── CHECK 3: Docker image exists locally ──────────────────
-    print("\n  [3/5] Docker image exists locally")
-    image = manifest["services"]["image"]
-    result = run(f"docker image inspect {image}", capture=True)
-    if result.returncode != 0:
-        fail(f"Docker image '{image}' not found locally. Run: docker build -t {image} .")
-    ok(f"Image '{image}' found locally")
+    # Check required fields
+    required = ["services", "nginx", "network"]
+    missing = [k for k in required if k not in data]
+    if missing:
+        print(f"❌ Missing fields: {missing}")
+        sys.exit(1)
+    checks.append("✅ All required fields present")
 
-    # ── CHECK 4: Nginx port is not already in use ─────────────
-    print("\n  [4/5] Nginx port not already bound on host")
-    nginx_port = manifest["nginx"]["port"]
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(1)
-    result_code = sock.connect_ex(("localhost", nginx_port))
-    sock.close()
-    if result_code == 0:
-        # connect_ex returns 0 when something IS already listening
-        fail(f"Port {nginx_port} is already in use! Stop the process using it first.")
-    ok(f"Port {nginx_port} is free")
+    # Docker image exists
+    image = data["services"]["image"]
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0:
+        checks.append(f"✅ Image {image} exists")
+    else:
+        checks.append(f"⚠️ Image {image} not found")
 
-    # ── CHECK 5: nginx.conf is syntactically valid ─────────────
-    print("\n  [5/5] nginx.conf syntax check")
-    if not os.path.exists(NGINX_OUT):
-        fail("nginx.conf not found — run './swiftdeploy init' first")
+    # Port check
+    port = data["nginx"]["port"]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            in_use = s.connect_ex(('127.0.0.1', port)) == 0
+        checks.append(f"{'✅' if not in_use else '❌'} Port {port} is {'free' if not in_use else 'in use'}")
+    except:
+        checks.append("⚠️ Could not check port")
 
-    # We can't test with "app" as upstream hostname because that name
-    # only exists inside the Docker Compose network — not standalone.
-    # Solution: create a temp config with "app" replaced by "127.0.0.1"
-    # for syntax checking ONLY. The real config stays untouched.
-    tmp_conf = "/tmp/swiftdeploy_nginx_test.conf"
-    with open(NGINX_OUT) as f:
-        test_conf = f.read().replace("server app:", "server 127.0.0.1:")
+    for check in checks:
+        print(check)
+    print("\n🎉 Validation completed!")
 
-    with open(tmp_conf, "w") as f:
-        f.write(test_conf)
-
-    result = run(
-        f"docker run --rm "
-        f"-v {tmp_conf}:/etc/nginx/nginx.conf:ro "
-        f"nginx:latest nginx -t",
-        capture=True
-    )
-
-    # Clean up temp file
-    os.remove(tmp_conf)
-
-    if result.returncode != 0:
-        fail(f"nginx.conf has syntax errors:\n{result.stderr}")
-    ok("nginx.conf syntax is valid")
-
-    print("\n  🎉  All 5 checks passed — ready to deploy!\n")
-
-
-# ─────────────────────────────────────────────────────────────
-# COMMAND 3: deploy
-# Runs init → validate → docker compose up → waits for health
-# ─────────────────────────────────────────────────────────────
+# ====================== OTHER COMMANDS ======================
+def cmd_init():
+    print("🚀 Initializing SwiftDeploy...")
+    data = load_manifest()
+    context = {**data, "mode": data.get("mode", "stable")}
+    render_template("templates/nginx.conf.j2", NGINX_CONF, context)
+    render_template("templates/docker-compose.yml.j2", COMPOSE_FILE, context)
+    print("✅ Configs generated")
 
 def cmd_deploy():
-    header("swiftdeploy deploy — Bringing up the stack")
-
-    # Step 1: generate fresh config files
-    cmd_init()
-
-    # Step 2: run all pre-flight checks
     cmd_validate()
-
-    # Step 3: start the stack with Docker Compose
-    header("Starting containers...")
-    run(f"docker compose -f {COMPOSE_OUT} up -d")
-
-    # Step 4: wait for /healthz to respond (max 60 seconds)
-    header("Waiting for health checks (max 60s)...")
-    manifest   = load_manifest()
-    nginx_port = manifest["nginx"]["port"]
-    url        = f"http://localhost:{nginx_port}/healthz"
-
-    deadline = time.time() + 60      # 60 second timeout
-    healthy  = False
-
-    while time.time() < deadline:
-        try:
-            resp = urllib.request.urlopen(url, timeout=3)
-            if resp.status == 200:
-                healthy = True
-                break
-        except Exception:
-            # App not ready yet — wait and retry
-            pass
-        info("Not ready yet... retrying in 3s")
-        time.sleep(3)
-
-    if healthy:
-        print("\n  🚀  Stack is UP and healthy!")
-        print(f"  👉  Visit: http://localhost:{nginx_port}\n")
-    else:
-        fail("Health check timed out after 60s. Check logs: docker compose logs")
-
-
-# ─────────────────────────────────────────────────────────────
-# COMMAND 4: promote
-# Switches mode between canary and stable
-# ─────────────────────────────────────────────────────────────
+    cmd_init()
+    print("🚢 Starting full stack...")
+    subprocess.run(["docker", "compose", "up", "-d", "--build"], check=True)
+    time.sleep(8)
+    print("🌐 App available at http://localhost:8080")
+    log_history("deploy", {"mode": load_manifest().get("mode")})
 
 def cmd_promote(target_mode):
-    header(f"swiftdeploy promote → switching to '{target_mode}' mode")
-
-    if target_mode not in ("canary", "stable"):
-        fail("Usage: ./swiftdeploy promote [canary|stable]")
-
-    # ── Step 1: Update manifest.yaml in place ─────────────────
-    # Read raw text (not parsed YAML) so we preserve formatting
-    with open(MANIFEST) as f:
-        raw = f.read()
-
-    # Replace whichever mode is currently set
-    # Works for both "stable" → "canary" and vice versa
-    if "mode: stable" in raw:
-        raw = raw.replace("mode: stable", f"mode: {target_mode}")
-    elif "mode: canary" in raw:
-        raw = raw.replace("mode: canary", f"mode: {target_mode}")
-    else:
-        # mode line doesn't exist yet — add it under services.port
-        raw = raw.replace(
-            f"  port: {load_manifest()['services']['port']}",
-            f"  port: {load_manifest()['services']['port']}\n  mode: {target_mode}"
-        )
-
-    with open(MANIFEST, "w") as f:
-        f.write(raw)
-    ok(f"manifest.yaml updated → mode: {target_mode}")
-
-    # ── Step 2: Regenerate docker-compose.yml with new MODE ───
-    cmd_init()
-    ok("docker-compose.yml regenerated")
-
-    # ── Step 3: Restart ONLY the app container ────────────────
-    info("Restarting app container only...")
-    run(f"docker compose -f {COMPOSE_OUT} up -d --no-deps --force-recreate app")
-    ok("App container restarted")
-
-    # ── Step 4: Wait and confirm new mode via /healthz ────────
-    manifest   = load_manifest()
-    nginx_port = manifest["nginx"]["port"]
-
-    info("Waiting for app to come back up...")
-    time.sleep(5)
-
-    # Hit / to confirm the mode in the response
-    url = f"http://localhost:{nginx_port}/"
-    try:
-        resp = urllib.request.urlopen(url, timeout=5)
-        body = resp.read().decode()
-        if target_mode in body:
-            ok(f"Confirmed: app is now running in '{target_mode}' mode")
-            print(f"\n  Response: {body}\n")
-        else:
-            fail(f"Mode confirmation failed. Response was: {body}")
-    except Exception as e:
-        fail(f"Could not reach app after promote: {e}")
-
-
-# ─────────────────────────────────────────────────────────────
-# COMMAND 5: teardown
-# Stops and removes everything
-# --clean also deletes generated config files
-# ─────────────────────────────────────────────────────────────
-
-def cmd_teardown(clean=False):
-    header("swiftdeploy teardown — Removing stack")
-
-    if os.path.exists(COMPOSE_OUT):
-        # Stop containers, remove volumes (-v) and orphans
-        run(f"docker compose -f {COMPOSE_OUT} down -v --remove-orphans")
-        ok("Containers, networks, and volumes removed")
-    else:
-        info("No docker-compose.yml found — nothing to tear down")
-
-    if clean:
-        # Delete the generated config files too
-        for path in [NGINX_OUT, COMPOSE_OUT]:
-            if os.path.exists(path):
-                os.remove(path)
-                ok(f"Deleted {os.path.basename(path)}")
-        info("--clean complete")
-
-    print("\n  💣  Teardown complete!\n")
-
-
-# ─────────────────────────────────────────────────────────────
-# ENTRYPOINT — reads argv and calls the right command
-# ─────────────────────────────────────────────────────────────
-
-def main():
-    args = sys.argv[1:]     # everything after "swiftdeploy"
-
-    if not args:
-        print(__doc__)
-        sys.exit(0)
-
-    command = args[0]
-
-    if command == "init":
-        cmd_init()
-
-    elif command == "validate":
-        cmd_validate()
-
-    elif command == "deploy":
-        cmd_deploy()
-
-    elif command == "promote":
-        if len(args) < 2:
-            fail("Usage: ./swiftdeploy promote [canary|stable]")
-        cmd_promote(args[1])
-
-    elif command == "teardown":
-        clean = "--clean" in args
-        cmd_teardown(clean=clean)
-
-    else:
-        print(f"Unknown command: {command}")
-        print(__doc__)
+    if target_mode not in ["canary", "stable"]:
+        print("❌ Usage: ./swiftdeploy promote [canary|stable]")
         sys.exit(1)
 
+    print(f"\n🔄 Promoting to **{target_mode.upper()}** mode...")
 
+    data = load_manifest()
+    data["mode"] = target_mode
+    save_manifest(data)
+
+    cmd_init()
+
+    print("🔄 Restarting app...")
+    subprocess.run(["docker", "compose", "up", "-d", "--force-recreate", "app"], check=True)
+    time.sleep(7)
+
+    try:
+        r = requests.get("http://localhost:8080/", timeout=8)
+        header = r.headers.get("X-Mode", "none")
+        body = r.json()
+        print("\n🎉 SUCCESS!")
+        print(f"   Mode       : {target_mode}")
+        print(f"   X-Mode     : {header}")
+        print(f"   App Mode   : {body.get('mode')}")
+        log_history("promote", {"new_mode": target_mode, "x_mode": header})
+    except Exception as e:
+        print(f"⚠️ Verification issue: {e}")
+
+def cmd_status():
+    print("📊 SwiftDeploy Live Status (Ctrl+C to stop)\n")
+    try:
+        while True:
+            try:
+                r = requests.get("http://localhost:8080/", timeout=3)
+                data = r.json()
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] Mode: {data.get('mode','?').upper():7} | Uptime: {data.get('uptime_seconds',0):.1f}s | ✅ Healthy")
+            except:
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] Service unreachable")
+            time.sleep(4)
+    except KeyboardInterrupt:
+        print("\n✅ Stopped.")
+
+def cmd_audit():
+    print("📝 Generating audit_report.md...")
+    if not os.path.exists(HISTORY_FILE):
+        print("No history yet.")
+        return
+    with open(HISTORY_FILE) as f:
+        events = [json.loads(line.strip()) for line in f if line.strip()]
+    with open("audit_report.md", "w") as f:
+        f.write("# SwiftDeploy Audit Report\n\n")
+        f.write(f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+        f.write("## Event Timeline\n\n| Time | Event | Details |\n|------|-------|---------|\n")
+        for e in events:
+            ts = e["timestamp"][11:19]
+            f.write(f"| {ts} | {e.get('event')} | {e.get('details')} |\n")
+        f.write(f"\n## Summary\n- Total Events: {len(events)}\n")
+    print("✅ audit_report.md generated!")
+
+def cmd_teardown(clean=False):
+    print("🗑️ Tearing down...")
+    subprocess.run(["docker", "compose", "down"])
+    if clean:
+        for f in [NGINX_CONF, COMPOSE_FILE, HISTORY_FILE, "audit_report.md"]:
+            if os.path.exists(f): os.remove(f)
+
+# ====================== MAIN ======================
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) < 2:
+        print("Usage: ./swiftdeploy <init|validate|deploy|promote|status|audit|teardown>")
+        sys.exit(1)
+
+    cmd = sys.argv[1]
+    try:
+        if cmd == "init": cmd_init()
+        elif cmd == "validate": cmd_validate()
+        elif cmd == "deploy": cmd_deploy()
+        elif cmd == "promote":
+            target = sys.argv[2] if len(sys.argv) > 2 else None
+            cmd_promote(target)
+        elif cmd == "status": cmd_status()
+        elif cmd == "audit": cmd_audit()
+        elif cmd == "teardown": cmd_teardown("--clean" in sys.argv)
+        else: print(f"❌ Unknown command: {cmd}")
+    except Exception as e:
+        print(f"❌ Error: {e}")

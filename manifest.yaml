@@ -1,14 +1,12 @@
 services:
   image: swift-deploy-1-node:latest
   port: 3000
-  mode: stable
-  version: "1.0.0"
-
+  version: 1.0.0
 nginx:
-  image: nginx:latest
+  image: nginx:alpine
   port: 8080
-  proxy_timeout: 30
-
+  proxy_timeout: 60
 network:
   name: swiftdeploy-net
   driver_type: bridge
+mode: canary

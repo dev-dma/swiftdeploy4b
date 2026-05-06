@@ -1,2 +1,4 @@
 flask==3.0.3
 gunicorn==22.0.0
+prometheus_client==0.20.0
+psutil==6.1.0   # for later host checks

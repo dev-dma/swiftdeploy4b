@@ -1,0 +1,9 @@
+{"action": "pre_deploy", "allow": false, "reason": "OPA unreachable: HTTPConnectionPool(host='localhost', port=8181): Max retries exceeded with url: /v1/data/infra (Caused by NewConnectionError(\"HTTPConnection(host='localhost', port=8181): Failed to establish a new connection: [Errno 111] Connection refused\"))", "cpu_load": 0.0, "disk_free_gb": 951.14, "timestamp": "2026-05-06T18:15:41.775457"}
+{"action": "pre_deploy", "allow": false, "reason": "OPA unreachable: HTTPConnectionPool(host='localhost', port=8181): Max retries exceeded with url: /v1/data/infra (Caused by NewConnectionError(\"HTTPConnection(host='localhost', port=8181): Failed to establish a new connection: [Errno 111] Connection refused\"))", "cpu_load": 0.5, "disk_free_gb": 951.14, "timestamp": "2026-05-06T18:18:50.145135"}
+{"timestamp": "2026-05-06T21:24:38.439513", "event": "promote", "details": {"new_mode": "canary", "x_mode": "canary"}}
+{"timestamp": "2026-05-06T21:24:48.760009", "event": "promote", "details": {"new_mode": "stable", "x_mode": "none"}}
+{"timestamp": "2026-05-06T21:26:40.425128", "event": "promote", "details": {"new_mode": "canary", "x_mode": "canary"}}
+{"timestamp": "2026-05-06T21:26:50.452125", "event": "promote", "details": {"new_mode": "stable", "x_mode": "none"}}
+{"timestamp": "2026-05-06T21:34:19.313632", "event": "promote", "details": {"new_mode": "canary", "x_mode": "canary"}}
+{"timestamp": "2026-05-06T21:43:27.736778", "event": "deploy", "details": {"mode": "canary"}}
+{"timestamp": "2026-05-06T21:43:38.340555", "event": "promote", "details": {"new_mode": "canary", "x_mode": "canary"}}
