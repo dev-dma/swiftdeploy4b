@@ -1,5 +1,7 @@
-nginx.conf
-docker-compose.yml
+venv/
 __pycache__/
 *.pyc
-.env
+*.pyo
+history.jsonl
+*.log
+.pytest_cache/
